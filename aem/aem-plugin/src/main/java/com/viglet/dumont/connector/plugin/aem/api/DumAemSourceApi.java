@@ -20,7 +20,16 @@ package com.viglet.dumont.connector.plugin.aem.api;
 
 import com.viglet.dumont.connector.commons.exchange.DumSourceImportMode;
 import com.viglet.dumont.connector.commons.exchange.DumSourceImportException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import org.hibernate.Hibernate;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,6 +54,8 @@ import com.viglet.dumont.connector.plugin.aem.export.DumAemExchangeProcess;
 import com.viglet.dumont.connector.plugin.aem.mapper.DumAemSourceMapper;
 import com.viglet.dumont.connector.plugin.aem.persistence.model.DumAemPluginModel;
 import com.viglet.dumont.connector.plugin.aem.persistence.model.DumAemSource;
+import com.viglet.dumont.connector.plugin.aem.persistence.model.DumAemSourceAttribute;
+import com.viglet.dumont.connector.plugin.aem.persistence.model.DumAemTargetAttribute;
 import com.viglet.dumont.connector.plugin.aem.persistence.repository.DumAemAttributeSpecificationRepository;
 import com.viglet.dumont.connector.plugin.aem.persistence.repository.DumAemPluginModelRepository;
 import com.viglet.dumont.connector.plugin.aem.persistence.repository.DumAemSourceLocalePathRepository;
@@ -96,6 +107,7 @@ public class DumAemSourceApi {
 
     }
 
+    @Transactional(readOnly = true)
     @Operation(summary = "Show a AEM Source")
     @GetMapping("/{id}")
     public DumAemSource dumAemSourceGet(@PathVariable String id) {
@@ -111,6 +123,7 @@ public class DumAemSourceApi {
                         dumAemSource.getAttributeSpecifications().addAll(specs);
                     });
             var models = dumAemPluginModelRepository.findByDumAemSource(dumAemSource);
+            models.forEach(DumAemSourceApi::initializeModelHierarchy);
             if (!models.isEmpty()) {
                 dumAemSource.getModels().clear();
                 dumAemSource.getModels().addAll(models);
@@ -153,17 +166,105 @@ public class DumAemSourceApi {
             }
 
             // Update models collection in-place to respect orphanRemoval
-            dumAemSourceEdit.getModels().clear();
             if (dumAemSource.getModels() != null) {
-                dumAemSource.getModels().forEach(model -> {
-                    wireModelHierarchy(model, dumAemSourceEdit);
-                    dumAemSourceEdit.getModels().add(model);
-                });
+                mergeModels(dumAemSourceEdit, dumAemSource.getModels());
+            } else {
+                dumAemSourceEdit.getModels().clear();
             }
 
             DumAemSource saved = this.dumAemSourceRepository.save(dumAemSourceEdit);
             return ResponseEntity.ok(saved);
         }).orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Loads the lazy {@code targetAttrs}/{@code sourceAttrs} so they are
+     * serialized. The Jackson Hibernate module writes uninitialized lazy
+     * collections as {@code null}; a client that sends that payload back on
+     * update would otherwise drop the model mappings (e.g. {@code tags <- cq:tags}).
+     */
+    private static void initializeModelHierarchy(DumAemPluginModel model) {
+        Hibernate.initialize(model.getTargetAttrs());
+        if (model.getTargetAttrs() != null) {
+            model.getTargetAttrs().forEach(targetAttr -> Hibernate.initialize(targetAttr.getSourceAttrs()));
+        }
+    }
+
+    /**
+     * Replaces the source models with the incoming ones, updating the models
+     * that already exist (same id) in place. A {@code null} child collection
+     * means "not sent" and keeps what is persisted; an empty collection clears
+     * it.
+     */
+    private static void mergeModels(DumAemSource source, Collection<DumAemPluginModel> incomingModels) {
+        Map<String, DumAemPluginModel> persistedById = indexById(source.getModels(), DumAemPluginModel::getId);
+        List<DumAemPluginModel> merged = new ArrayList<>();
+        incomingModels.stream().filter(Objects::nonNull).forEach(incoming -> {
+            DumAemPluginModel persisted = persistedById.get(incoming.getId());
+            if (persisted == null) {
+                wireModelHierarchy(incoming, source);
+                merged.add(incoming);
+                return;
+            }
+            persisted.setType(incoming.getType());
+            persisted.setSubType(incoming.getSubType());
+            persisted.setClassName(incoming.getClassName());
+            if (incoming.getTargetAttrs() != null) {
+                mergeTargetAttrs(persisted, incoming.getTargetAttrs());
+            }
+            merged.add(persisted);
+        });
+        source.getModels().clear();
+        source.getModels().addAll(merged);
+    }
+
+    private static void mergeTargetAttrs(DumAemPluginModel model,
+            Collection<DumAemTargetAttribute> incomingTargetAttrs) {
+        if (model.getTargetAttrs() == null) {
+            model.setTargetAttrs(new HashSet<>());
+        }
+        Map<String, DumAemTargetAttribute> persistedById = indexById(model.getTargetAttrs(),
+                DumAemTargetAttribute::getId);
+        List<DumAemTargetAttribute> merged = new ArrayList<>();
+        incomingTargetAttrs.stream().filter(Objects::nonNull).forEach(incoming -> {
+            DumAemTargetAttribute persisted = persistedById.get(incoming.getId());
+            if (persisted == null) {
+                incoming.setDumAemModel(model);
+                if (incoming.getSourceAttrs() != null) {
+                    incoming.getSourceAttrs().forEach(sourceAttr -> sourceAttr.setDumAemTargetAttribute(incoming));
+                }
+                merged.add(incoming);
+                return;
+            }
+            persisted.setName(incoming.getName());
+            if (incoming.getSourceAttrs() != null) {
+                replaceSourceAttrs(persisted, incoming.getSourceAttrs());
+            }
+            merged.add(persisted);
+        });
+        model.getTargetAttrs().clear();
+        model.getTargetAttrs().addAll(merged);
+    }
+
+    private static void replaceSourceAttrs(DumAemTargetAttribute targetAttr,
+            Collection<DumAemSourceAttribute> incomingSourceAttrs) {
+        if (targetAttr.getSourceAttrs() == null) {
+            targetAttr.setSourceAttrs(new HashSet<>());
+        }
+        targetAttr.getSourceAttrs().clear();
+        incomingSourceAttrs.stream().filter(Objects::nonNull).forEach(sourceAttr -> {
+            sourceAttr.setDumAemTargetAttribute(targetAttr);
+            targetAttr.getSourceAttrs().add(sourceAttr);
+        });
+    }
+
+    private static <T> Map<String, T> indexById(Collection<T> items, Function<T, String> idGetter) {
+        if (items == null) {
+            return Map.of();
+        }
+        return items.stream()
+                .filter(item -> item != null && idGetter.apply(item) != null)
+                .collect(Collectors.toMap(idGetter, Function.identity(), (first, second) -> first));
     }
 
     private static void wireModelHierarchy(DumAemPluginModel model, DumAemSource source) {
