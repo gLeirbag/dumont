@@ -151,6 +151,7 @@ public class DumAemSourceApi {
             dumAemSourceEdit.getLocalePaths().clear();
             if (dumAemSource.getLocalePaths() != null) {
                 dumAemSource.getLocalePaths().forEach(localePath -> {
+                    localePath.setId(nullIfBlank(localePath.getId()));
                     localePath.setDumAemSource(dumAemSourceEdit);
                     dumAemSourceEdit.getLocalePaths().add(localePath);
                 });
@@ -160,6 +161,7 @@ public class DumAemSourceApi {
             dumAemSourceEdit.getAttributeSpecifications().clear();
             if (dumAemSource.getAttributeSpecifications() != null) {
                 dumAemSource.getAttributeSpecifications().forEach(spec -> {
+                    spec.setId(nullIfBlank(spec.getId()));
                     spec.setDumAemSource(dumAemSourceEdit);
                     dumAemSourceEdit.getAttributeSpecifications().add(spec);
                 });
@@ -229,9 +231,13 @@ public class DumAemSourceApi {
         incomingTargetAttrs.stream().filter(Objects::nonNull).forEach(incoming -> {
             DumAemTargetAttribute persisted = persistedById.get(incoming.getId());
             if (persisted == null) {
+                incoming.setId(nullIfBlank(incoming.getId()));
                 incoming.setDumAemModel(model);
                 if (incoming.getSourceAttrs() != null) {
-                    incoming.getSourceAttrs().forEach(sourceAttr -> sourceAttr.setDumAemTargetAttribute(incoming));
+                    incoming.getSourceAttrs().forEach(sourceAttr -> {
+                        sourceAttr.setId(nullIfBlank(sourceAttr.getId()));
+                        sourceAttr.setDumAemTargetAttribute(incoming);
+                    });
                 }
                 merged.add(incoming);
                 return;
@@ -253,6 +259,7 @@ public class DumAemSourceApi {
         }
         targetAttr.getSourceAttrs().clear();
         incomingSourceAttrs.stream().filter(Objects::nonNull).forEach(sourceAttr -> {
+            sourceAttr.setId(nullIfBlank(sourceAttr.getId()));
             sourceAttr.setDumAemTargetAttribute(targetAttr);
             targetAttr.getSourceAttrs().add(sourceAttr);
         });
@@ -268,17 +275,31 @@ public class DumAemSourceApi {
     }
 
     private static void wireModelHierarchy(DumAemPluginModel model, DumAemSource source) {
+        model.setId(nullIfBlank(model.getId()));
         model.setDumAemSource(source);
         if (model.getTargetAttrs() == null) {
             return;
         }
         model.getTargetAttrs().forEach(targetAttr -> {
+            targetAttr.setId(nullIfBlank(targetAttr.getId()));
             targetAttr.setDumAemModel(model);
             if (targetAttr.getSourceAttrs() != null) {
-                targetAttr.getSourceAttrs().forEach(
-                        sourceAttr -> sourceAttr.setDumAemTargetAttribute(targetAttr));
+                targetAttr.getSourceAttrs().forEach(sourceAttr -> {
+                    sourceAttr.setId(nullIfBlank(sourceAttr.getId()));
+                    sourceAttr.setDumAemTargetAttribute(targetAttr);
+                });
             }
         });
+    }
+
+    /**
+     * The console sends new items with {@code id: ""}. A non-null id makes
+     * Hibernate treat the item as an existing row (DumUuidGenerator only fills
+     * a null id), and saving it fails with StaleObjectStateException ("Row was
+     * already updated or deleted ... with id ''"). A blank id means "new".
+     */
+    private static String nullIfBlank(String id) {
+        return id == null || id.isBlank() ? null : id;
     }
 
     @Transactional
@@ -297,8 +318,15 @@ public class DumAemSourceApi {
         if (!DumSourceNames.isValid(dumAemSource.getName())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, DumSourceNames.RULE);
         }
-        dumAemSource.getLocalePaths().forEach(localePath -> localePath.setDumAemSource(dumAemSource));
-        dumAemSource.getAttributeSpecifications().forEach(spec -> spec.setDumAemSource(dumAemSource));
+        dumAemSource.setId(nullIfBlank(dumAemSource.getId()));
+        dumAemSource.getLocalePaths().forEach(localePath -> {
+            localePath.setId(nullIfBlank(localePath.getId()));
+            localePath.setDumAemSource(dumAemSource);
+        });
+        dumAemSource.getAttributeSpecifications().forEach(spec -> {
+            spec.setId(nullIfBlank(spec.getId()));
+            spec.setDumAemSource(dumAemSource);
+        });
         dumAemSource.getModels().forEach(model -> wireModelHierarchy(model, dumAemSource));
         this.dumAemSourceRepository.save(dumAemSource);
         return dumAemSource;

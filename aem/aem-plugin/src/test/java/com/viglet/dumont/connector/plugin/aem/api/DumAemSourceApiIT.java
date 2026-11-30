@@ -335,6 +335,35 @@ class DumAemSourceApiIT {
         }
 
         @Test
+        @DisplayName("Should create a new attribute spec sent by the console with id \"\"")
+        void shouldCreateAttributeSpecSentWithBlankId() {
+            DumAemSource saved = api.dumAemSourceAdd(newWkndSource());
+            flushAndClear();
+
+            // What the spec page does: GET the source, append its emptySpec (id: "") and PUT it back.
+            tools.jackson.databind.node.ObjectNode payloadJson = (tools.jackson.databind.node.ObjectNode) jsonMapper
+                    .readTree(jsonMapper.writeValueAsString(api.dumAemSourceGet(saved.getId())));
+            flushAndClear();
+            payloadJson.putArray("attributeSpecifications").addObject()
+                    .put("id", "")
+                    .put("name", "periodOfClasses")
+                    .put("type", "DATE_RANGE")
+                    .put("multiValued", true);
+            DumAemSource payload = jsonMapper.treeToValue(payloadJson, DumAemSource.class);
+
+            ResponseEntity<DumAemSource> response = api.dumAemSourceUpdate(saved.getId(), payload);
+            assertEquals(HttpStatus.OK, response.getStatusCode());
+            flushAndClear();
+
+            DumAemSource fromDb = sourceRepository.findById(saved.getId()).orElseThrow();
+            assertEquals(1, fromDb.getAttributeSpecifications().size());
+            var spec = fromDb.getAttributeSpecifications().iterator().next();
+            assertFalse(spec.getId().isBlank(), "a blank id must be replaced by a generated UUID");
+            assertEquals("periodOfClasses", spec.getName());
+            assertEquals(com.viglet.turing.commons.se.field.TurSEFieldType.DATE_RANGE, spec.getType());
+        }
+
+        @Test
         @DisplayName("Should keep persisted targetAttrs when a model is sent with targetAttrs = null")
         void shouldKeepTargetAttrsWhenModelSentWithNull() {
             DumAemSource saved = api.dumAemSourceAdd(newWkndSource());
